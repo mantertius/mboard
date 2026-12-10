@@ -1,6 +1,6 @@
 """Gera data/<lang>.tsv (palavra<TAB>frequencia) a partir das listas
 FrequencyWords (hermitdave, CC-BY-SA 4.0). Uso:
-  python -I tools/build_lexicon.py <pt_br_50k.txt> <en_50k.txt> <saida_dir>
+  python -I tools/build_lexicon.py <pt_br_full.txt> <en_full.txt> <saida_dir> [max_palavras]
 """
 import re, sys, unicodedata, os
 
@@ -73,13 +73,17 @@ def en(path):
     w.update(extra)
     return w
 
+MAX_WORDS = 120000
+
 def write(words, path):
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
-        for k, v in sorted(words.items(), key=lambda kv: (-kv[1], kv[0])):
+        for k, v in sorted(words.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_WORDS]:
             f.write(f'{k}\t{v}\n')
     print(path, len(words))
 
 if __name__ == '__main__':
     pt_in, en_in, out = sys.argv[1:4]
+    if len(sys.argv) > 4:
+        MAX_WORDS = int(sys.argv[4])
     write(pt(pt_in), os.path.join(out, 'pt-BR.tsv'))
     write(en(en_in), os.path.join(out, 'en.tsv'))

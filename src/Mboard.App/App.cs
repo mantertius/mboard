@@ -1,7 +1,9 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
@@ -13,9 +15,14 @@ public sealed class App : Application
     private Settings _settings = new();
     private EngineHost? _engine;
     private KeyboardWindow? _window;
+    private BubbleWindow? _bubble;
+    private GlobalHotkey? _hotkey;
+    private SettingsWindow? _settingsWindow;
     private Forms.NotifyIcon? _tray;
     private Forms.ContextMenuStrip? _menu;
+    private ReleaseInfo? _pendingUpdate;
     private readonly DispatcherTimer _autosave = new() { Interval = TimeSpan.FromMinutes(2) };
+    private readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromHours(6) };
     private static Mutex? _single;
 
     [STAThread]
@@ -38,10 +45,9 @@ public sealed class App : Application
 
         _settings = Settings.Load();
         _engine = new EngineHost(_settings.Language);
-        _engine.Session.AutoCorrect = _settings.AutoCorrect;
 
         _window = new KeyboardWindow(_engine, _settings);
-        _window.View.HideRequested += () => _window.Hide();
+        _window.View.HideRequested += HideKeyboard;
         _window.View.MenuRequested += () => _menu?.Show(Forms.Cursor.Position);
         _window.View.LanguageChanged += () =>
         {
@@ -49,13 +55,62 @@ public sealed class App : Application
             _settings.Save();
             RebuildMenu();
         };
+        _window.IsVisibleChanged += (_, _) => { UpdateBubble(); RebuildMenu(); };
+
+        _bubble = new BubbleWindow(_settings);
+        _bubble.Clicked += ToggleKeyboard;
+
+        _hotkey = new GlobalHotkey();
+        _hotkey.Pressed += ToggleKeyboard;
+        ApplyHotkey(quiet: true);
+
+        _settings.Changed += OnSettingsChanged;
 
         BuildTray();
         _window.Show();
 
         _autosave.Tick += (_, _) => SaveUser();
         _autosave.Start();
+        _updateTimer.Tick += (_, _) => _ = CheckUpdates(manual: false);
+        _updateTimer.Start();
+        // Primeira procura um pouco depois de abrir, para não atrasar o início.
+        var first = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
+        first.Tick += (_, _) => { first.Stop(); _ = CheckUpdates(manual: false); };
+        first.Start();
     }
+
+    private void OnSettingsChanged()
+    {
+        _window?.ApplySettings();
+        _bubble?.InvalidateVisual();
+        UpdateBubble();
+        RebuildMenu();
+    }
+
+    private void ToggleKeyboard()
+    {
+        if (_window is null) return;
+        _window.Toggle();
+    }
+
+    private void HideKeyboard() => _window?.Hide();
+
+    private void UpdateBubble()
+    {
+        if (_bubble is null || _window is null) return;
+        bool show = _settings.ShowBubble && !_window.IsVisible;
+        if (show && !_bubble.IsVisible) _bubble.Show();
+        else if (!show && _bubble.IsVisible) _bubble.Hide();
+    }
+
+    private void ApplyHotkey(bool quiet)
+    {
+        if (_hotkey is null) return;
+        if (!_hotkey.Set(_settings.Hotkey) && !quiet)
+            _tray?.ShowBalloonTip(4000, "mboard4win", $"Não deu para usar o atalho {_settings.Hotkey}: é inválido ou outro programa já usa.", Forms.ToolTipIcon.Warning);
+    }
+
+    // ------------------------------------------------------------------ bandeja
 
     private void BuildTray()
     {
@@ -67,7 +122,11 @@ public sealed class App : Application
         };
         _tray.MouseClick += (_, e) =>
         {
-            if (e.Button == Forms.MouseButtons.Left) _window?.Toggle();
+            if (e.Button == Forms.MouseButtons.Left) ToggleKeyboard();
+        };
+        _tray.BalloonTipClicked += (_, _) =>
+        {
+            if (_pendingUpdate is not null) _ = InstallUpdate(_pendingUpdate);
         };
         RebuildMenu();
     }
@@ -77,7 +136,7 @@ public sealed class App : Application
         if (_tray is null || _engine is null || _window is null) return;
         var m = new Forms.ContextMenuStrip();
 
-        m.Items.Add(_window.IsVisible ? "Esconder teclado" : "Mostrar teclado", null, (_, _) => { _window.Toggle(); RebuildMenu(); });
+        m.Items.Add(_window.IsVisible ? "Esconder teclado" : "Mostrar teclado", null, (_, _) => ToggleKeyboard());
         m.Items.Add(new Forms.ToolStripSeparator());
 
         var lang = new Forms.ToolStripMenuItem("Idioma");
@@ -96,50 +155,27 @@ public sealed class App : Application
         }
         m.Items.Add(lang);
 
-        var size = new Forms.ToolStripMenuItem("Tamanho");
-        foreach (var (label, px) in new[] { ("Pequeno", 44.0), ("Médio", 52.0), ("Grande", 60.0), ("Muito grande", 72.0), ("Enorme", 88.0) })
+        var theme = new Forms.ToolStripMenuItem("Tema");
+        foreach (var name in Theme.Names)
         {
-            var item = new Forms.ToolStripMenuItem(label) { Checked = Math.Abs(_settings.KeySize - px) < 0.1 };
-            item.Click += (_, _) =>
-            {
-                _settings.KeySize = px;
-                _settings.Save();
-                _window.View.SetKeyWidth(px);
-                RebuildMenu();
-            };
-            size.DropDownItems.Add(item);
+            var item = new Forms.ToolStripMenuItem(name) { Checked = name == _settings.Theme };
+            item.Click += (_, _) => { _settings.Theme = name; _settings.NotifyChanged(); };
+            theme.DropDownItems.Add(item);
         }
-        m.Items.Add(size);
+        m.Items.Add(theme);
 
-        var extras = new Forms.ToolStripMenuItem("Teclas de PC (Ctrl, Alt, setas)") { Checked = _settings.ShowExtras };
-        extras.Click += (_, _) =>
-        {
-            _settings.ShowExtras = !_settings.ShowExtras;
-            _settings.Save();
-            _window.View.SetShowExtras(_settings.ShowExtras);
-            RebuildMenu();
-        };
-        m.Items.Add(extras);
+        AddToggle(m, "Autocorreção", () => _settings.AutoCorrect, v => _settings.AutoCorrect = v);
+        AddToggle(m, "Maiúscula no começo da frase", () => _settings.AutoCapitalize, v => _settings.AutoCapitalize = v);
+        AddToggle(m, "Transparente quando parado", () => _settings.IdleFade, v => _settings.IdleFade = v);
+        AddToggle(m, "Botão flutuante", () => _settings.ShowBubble, v => _settings.ShowBubble = v);
 
-        var auto = new Forms.ToolStripMenuItem("Autocorreção") { Checked = _settings.AutoCorrect };
-        auto.Click += (_, _) =>
-        {
-            _settings.AutoCorrect = !_settings.AutoCorrect;
-            _engine.Session.AutoCorrect = _settings.AutoCorrect;
-            _settings.Save();
-            RebuildMenu();
-        };
-        m.Items.Add(auto);
-
-        var boot = new Forms.ToolStripMenuItem("Iniciar com o Windows") { Checked = SafeStartWithWindows() };
-        boot.Click += (_, _) =>
-        {
-            try { Settings.StartWithWindows = !Settings.StartWithWindows; } catch (Exception ex) { Log(ex); }
-            RebuildMenu();
-        };
-        m.Items.Add(boot);
-
+        m.Items.Add("Personalizar...", null, (_, _) => OpenSettings());
         m.Items.Add(new Forms.ToolStripSeparator());
+
+        if (_pendingUpdate is not null)
+            m.Items.Add($"Atualizar para {_pendingUpdate.Tag}", null, (_, _) => _ = InstallUpdate(_pendingUpdate));
+        else
+            m.Items.Add("Procurar atualização", null, (_, _) => _ = CheckUpdates(manual: true));
         m.Items.Add("Sair", null, (_, _) => Quit());
 
         var old = _menu;
@@ -148,10 +184,69 @@ public sealed class App : Application
         old?.Dispose();
     }
 
-    private static bool SafeStartWithWindows()
+    private void AddToggle(Forms.ContextMenuStrip m, string label, Func<bool> get, Action<bool> set)
     {
-        try { return Settings.StartWithWindows; } catch (Exception) { return false; }
+        var item = new Forms.ToolStripMenuItem(label) { Checked = get() };
+        item.Click += (_, _) => { set(!get()); _settings.NotifyChanged(); };
+        m.Items.Add(item);
     }
+
+    private void OpenSettings()
+    {
+        if (_settingsWindow is { IsLoaded: true })
+        {
+            _settingsWindow.Activate();
+            return;
+        }
+        _settingsWindow = new SettingsWindow(_settings);
+        _settingsWindow.HotkeyChanged += () => ApplyHotkey(quiet: false);
+        _settingsWindow.CheckUpdatesRequested += () => _ = CheckUpdates(manual: true);
+        _settingsWindow.Show();
+    }
+
+    // ------------------------------------------------------------------ atualização
+
+    private async Task CheckUpdates(bool manual)
+    {
+        if (!manual && !_settings.CheckUpdates) return;
+        try
+        {
+            var r = await Updater.CheckAsync(manual ? null : _settings.SkippedVersion);
+            if (r is null)
+            {
+                if (manual) _tray?.ShowBalloonTip(3000, "mboard4win", $"Você já tem a versão mais nova ({Updater.Current}).", Forms.ToolTipIcon.Info);
+                return;
+            }
+            _pendingUpdate = r;
+            RebuildMenu();
+            _tray?.ShowBalloonTip(8000, "Versão nova do mboard4win",
+                $"A versão {r.Tag} está disponível. Clique aqui para atualizar.", Forms.ToolTipIcon.Info);
+        }
+        catch (Exception ex)
+        {
+            Log(ex);
+            if (manual) _tray?.ShowBalloonTip(3000, "mboard4win", "Não consegui procurar atualização agora.", Forms.ToolTipIcon.Warning);
+        }
+    }
+
+    private async Task InstallUpdate(ReleaseInfo r)
+    {
+        try
+        {
+            _tray?.ShowBalloonTip(3000, "mboard4win", $"Baixando a versão {r.Tag}...", Forms.ToolTipIcon.Info);
+            await Updater.InstallAsync(r);
+            Quit();
+        }
+        catch (Exception ex)
+        {
+            Log(ex);
+            _tray?.ShowBalloonTip(5000, "mboard4win", "A atualização falhou. Abrindo a página da versão para baixar à mão.", Forms.ToolTipIcon.Warning);
+            if (!string.IsNullOrEmpty(r.PageUrl))
+                Process.Start(new ProcessStartInfo(r.PageUrl) { UseShellExecute = true });
+        }
+    }
+
+    // ------------------------------------------------------------------ resto
 
     private static Icon LoadIcon()
     {
@@ -172,6 +267,7 @@ public sealed class App : Application
     private void Quit()
     {
         SaveUser();
+        _hotkey?.Dispose();
         if (_tray is not null) _tray.Visible = false;
         _tray?.Dispose();
         Shutdown();

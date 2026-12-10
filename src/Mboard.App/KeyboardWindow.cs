@@ -1,19 +1,23 @@
 using System;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using static Mboard.App.NativeMethods;
 
 namespace Mboard.App;
 
 /// <summary>Janela flutuante que nunca pega o foco: o texto continua indo para a janela
-/// onde a pessoa estava escrevendo.</summary>
+/// onde a pessoa estava escrevendo. Fica translúcida depois de um tempo sem uso.</summary>
 public sealed class KeyboardWindow : Window
 {
     private readonly Settings _settings;
     private readonly DispatcherTimer _focusWatch = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer _idle = new();
     private IntPtr _hwnd;
     private IntPtr _lastForeground;
+    private bool _faded;
 
     public KeyboardView View { get; }
 
@@ -22,20 +26,59 @@ public sealed class KeyboardWindow : Window
         _settings = settings;
         Title = "mboard4win";
         WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
         Topmost = true;
         ShowActivated = false;
         SizeToContent = SizeToContent.WidthAndHeight;
 
-        View = new KeyboardView(engine, settings.KeySize, settings.ShowExtras);
+        View = new KeyboardView(engine, settings);
         Content = View;
         View.DragBy += (dx, dy) => { Left += dx; Top += dy; };
         View.DragEnded += SavePosition;
+        View.Activity += Wake;
+        MouseEnter += (_, _) => Wake();
 
         SourceInitialized += OnSourceInitialized;
         Loaded += (_, _) => PlaceWindow();
+        IsVisibleChanged += (_, _) => { if (IsVisible) Wake(); };
         _focusWatch.Tick += (_, _) => WatchForeground();
+        _idle.Tick += (_, _) => FadeOut();
+        ApplySettings();
+    }
+
+    /// <summary>Relê a personalização e redesenha.</summary>
+    public void ApplySettings()
+    {
+        View.ApplySettings();
+        _idle.Interval = TimeSpan.FromSeconds(Math.Clamp(_settings.IdleSeconds, 1, 600));
+        Wake();
+    }
+
+    private double FullOpacity => Math.Clamp(_settings.Opacity, 0.2, 1);
+
+    /// <summary>Volta à opacidade normal e recomeça a contar o tempo sem uso.</summary>
+    private void Wake()
+    {
+        _idle.Stop();
+        if (_faded || Math.Abs(Opacity - FullOpacity) > 0.001)
+        {
+            BeginAnimation(OpacityProperty, null);
+            Opacity = FullOpacity;
+            _faded = false;
+        }
+        if (_settings.IdleFade && IsVisible) _idle.Start();
+    }
+
+    private void FadeOut()
+    {
+        _idle.Stop();
+        if (!_settings.IdleFade || IsMouseOver) { if (_settings.IdleFade) _idle.Start(); return; }
+        double target = Math.Clamp(_settings.IdleOpacity, 0.05, FullOpacity);
+        _faded = true;
+        BeginAnimation(OpacityProperty, new DoubleAnimation(target, TimeSpan.FromMilliseconds(600)) { FillBehavior = FillBehavior.HoldEnd });
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)

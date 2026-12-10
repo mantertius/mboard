@@ -20,6 +20,7 @@ public sealed class Lexicon
     private bool _sortedDirty = true;
 
     public string Language { get; }
+    public double MaxLogFreq { get; private set; }
     public IReadOnlyList<LexEntry> Entries => _entries;
 
     public Lexicon(string language) => Language = language;
@@ -35,6 +36,7 @@ public sealed class Lexicon
             if (!long.TryParse(line.AsSpan(tab + 1), out long n)) continue;
             lex.Add(line[..tab], n);
         }
+        lex.LoadedCount = lex._entries.Count;
         return lex;
     }
 
@@ -57,14 +59,18 @@ public sealed class Lexicon
         if (_byLower.TryGetValue(lower, out int existing))
         {
             var e = _entries[existing];
-            _entries[existing] = e with { Count = e.Count + count };
+            var upd = new LexEntry(e.Word, e.Base, e.KeyPath, e.Count + count);
+            _entries[existing] = upd;
+            if (upd.LogFreq > MaxLogFreq) MaxLogFreq = upd.LogFreq;
             return;
         }
         string b = TextUtil.Base(word);
         if (b.Length == 0) return;
         string kp = TextUtil.KeyPath(word);
         int idx = _entries.Count;
-        _entries.Add(new LexEntry(word, b, kp, count));
+        var entry = new LexEntry(word, b, kp, count);
+        _entries.Add(entry);
+        if (entry.LogFreq > MaxLogFreq) MaxLogFreq = entry.LogFreq;
         _byLower[lower] = idx;
         Bucket(_byBase, b).Add(idx);
         if (kp.Length > 0) Bucket(_byEnds, (kp[0], kp[^1])).Add(idx);
@@ -91,6 +97,21 @@ public sealed class Lexicon
 
     public IEnumerable<LexEntry> ByBaseLength(int length) =>
         _byBaseLength.TryGetValue(length, out var l) ? l.Select(i => _entries[i]) : Enumerable.Empty<LexEntry>();
+
+    /// <summary>Palavras desse tamanho entre as <paramref name="top"/> primeiras do dicionário
+    /// (ele vem em ordem de frequência) mais as acrescentadas depois de carregar.</summary>
+    public IEnumerable<LexEntry> ByBaseLengthCommon(int length, int top)
+    {
+        if (!_byBaseLength.TryGetValue(length, out var l)) yield break;
+        foreach (int i in l)
+            if (i < top || i >= LoadedCount) yield return _entries[i];
+    }
+
+    /// <summary>Quantas palavras vieram do arquivo; as seguintes foram aprendidas.</summary>
+    public int LoadedCount { get; private set; } = int.MaxValue;
+
+    /// <summary>Posição da palavra na ordem de frequência (0 = mais comum).</summary>
+    public int RankOf(string word) => _byLower.TryGetValue(word.ToLowerInvariant(), out int i) ? i : int.MaxValue;
 
     /// <summary>Palavras cuja forma sem acento começa com <paramref name="basePrefix"/>.</summary>
     public IEnumerable<LexEntry> WithPrefix(string basePrefix)

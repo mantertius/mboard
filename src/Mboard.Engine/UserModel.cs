@@ -14,6 +14,25 @@ public sealed class UserModel
 
     public IReadOnlyDictionary<string, int> Words => _words;
 
+    /// <summary>Disparado quando uma palavra passa a ser conhecida (forma escrita).</summary>
+    public event Action<string>? WordKnown;
+
+    private readonly Dictionary<string, string> _forms = new(StringComparer.Ordinal);
+
+    /// <summary>Palavras conhecidas, na forma em que foram escritas.</summary>
+    public IEnumerable<string> KnownWords =>
+        _words.Where(kv => kv.Value >= LearnThreshold).Select(kv => _forms.GetValueOrDefault(kv.Key, kv.Key));
+
+    private void Bump(string word, int newCount)
+    {
+        string w = Key(word);
+        int old = _words.GetValueOrDefault(w);
+        _words[w] = newCount;
+        // Guarda a forma com maiúscula só se ela vier assim sempre (nome próprio).
+        if (!_forms.ContainsKey(w) || word == w) _forms[w] = old == 0 || _forms.GetValueOrDefault(w) == word ? word : w;
+        if (old < LearnThreshold && newCount >= LearnThreshold) WordKnown?.Invoke(_forms[w]);
+    }
+
     private static string Key(string w) => w.ToLowerInvariant();
 
     /// <summary>Registra que <paramref name="word"/> foi escrita depois de <paramref name="previous"/>.</summary>
@@ -21,7 +40,7 @@ public sealed class UserModel
     {
         if (string.IsNullOrWhiteSpace(word)) return;
         string w = Key(word);
-        _words[w] = _words.GetValueOrDefault(w) + 1;
+        Bump(word, _words.GetValueOrDefault(w) + 1);
         if (!string.IsNullOrEmpty(previous))
         {
             string p = Key(previous);
@@ -35,7 +54,7 @@ public sealed class UserModel
     public void Accept(string word)
     {
         string w = Key(word);
-        _words[w] = Math.Max(_words.GetValueOrDefault(w), LearnThreshold);
+        Bump(word, Math.Max(_words.GetValueOrDefault(w), LearnThreshold));
     }
 
     public bool Knows(string word) => _words.GetValueOrDefault(Key(word)) >= LearnThreshold;
@@ -57,10 +76,11 @@ public sealed class UserModel
             .Select(kv => kv.Key).Take(max).ToList();
     }
 
-    private sealed record Snapshot(int Version, Dictionary<string, int> Words, Dictionary<string, Dictionary<string, int>> Next);
+    private sealed record Snapshot(int Version, Dictionary<string, int> Words, Dictionary<string, Dictionary<string, int>> Next,
+        Dictionary<string, string>? Forms = null);
 
     public void Save(Stream stream) =>
-        JsonSerializer.Serialize(stream, new Snapshot(1, _words, _next));
+        JsonSerializer.Serialize(stream, new Snapshot(2, _words, _next, _forms));
 
     public static UserModel Load(Stream stream)
     {
@@ -68,6 +88,7 @@ public sealed class UserModel
         var s = JsonSerializer.Deserialize<Snapshot>(stream);
         if (s is null) return m;
         foreach (var (k, v) in s.Words ?? new()) m._words[k] = v;
+        foreach (var (k, v) in s.Forms ?? new()) m._forms[k] = v;
         foreach (var (k, v) in s.Next ?? new()) m._next[k] = new Dictionary<string, int>(v, StringComparer.Ordinal);
         return m;
     }

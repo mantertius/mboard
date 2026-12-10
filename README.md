@@ -25,13 +25,27 @@ chat). O teclado nunca pega o foco.
   palavra. Tudo fica só no computador, em `%APPDATA%\mboard4win\user.json`.
 - **Teclas de PC** (opcional): Esc, Tab, Ctrl, Alt, Win, setas e Del. Ctrl, Alt e Win valem
   para a próxima tecla; toque duas vezes para travar. Ex.: Ctrl e depois c = copiar.
-- Ícone na bandeja: mostrar e esconder, idioma, cinco tamanhos, autocorreção e iniciar com
-  o Windows. Arraste pela alça `::` no canto esquerdo da faixa de sugestões.
+- **Lê o texto do campo** (pela Automação da Interface do Windows): sabe o que está antes do
+  cursor, então põe espaço e maiúscula certos mesmo depois de você clicar em outro ponto ou
+  usar o teclado físico. Campo de senha nunca é lido. Dá para desligar.
+- **Palavra nova vira palavra do deslize**: digitou duas vezes (ou desfez a correção), ela
+  entra no dicionário e passa a sair deslizando.
+- **?123 deslizando**: segure ?123, arraste até o símbolo e solte; ele é escrito e o teclado
+  volta às letras.
+- **Mostrar o teclado**: botão redondo flutuante (arrastável) quando o teclado está
+  escondido, atalho global (padrão Ctrl+Alt+K) e clique no ícone da bandeja.
+- **Personalizar** (bandeja, ou o botão `...` no teclado): 8 temas e um personalizado com
+  cores próprias, bordas das teclas, rastro do deslize, prévia da tecla ao tocar,
+  arredondamento, espaço entre teclas, tamanho das letras, largura e altura das teclas,
+  linha de números, teclas de PC, opacidade, **transparência quando parado** (tempo e
+  opacidade mínima configuráveis), deslize, autocorreção, maiúscula automática, dois
+  espaços viram ponto e tempo de segurar para acentos.
+- **Atualiza sozinho**: cada push na `master` gera uma release, e o teclado avisa na bandeja
+  quando há versão nova; um clique baixa e troca o programa.
 
 ## Instalar
 
-1. Baixe `mboard4win.exe` em **Actions** (último build verde, artefato
-   `mboard4win-win-x64`) ou em **Releases**, quando houver.
+1. Baixe `mboard4win.exe` da release mais nova em **Releases**.
 2. Rode. É um arquivo só e não precisa instalar o .NET.
 
 Como o executável não tem assinatura, o SmartScreen avisa na primeira vez: **Mais
@@ -59,7 +73,7 @@ O motor (`src/Mboard.Engine`) é .NET puro e os testes rodam também em Linux e 
 | Sugestões, correção e acentuação | `src/Mboard.Engine/Suggester.cs` |
 | Regras de digitação (espaço automático, desfazer correção, pontuação, maiúsculas) | `src/Mboard.Engine/TypingSession.cs` |
 | Disposição das teclas | `src/Mboard.Engine/KeyGrid.cs`, `KeyboardLayout.cs` |
-| Dicionários (cerca de 50 mil palavras por idioma) | `data/`, gerados por `tools/build_lexicon.py` |
+| Dicionários (200 mil palavras por idioma) | `data/`, gerados por `tools/build_lexicon.py` |
 | Janela que não pega foco e envio das teclas pelo `SendInput` | `src/Mboard.App/` |
 
 Medida de regressão (teste `Acerto_com_tracos_sinteticos`): com traços sintéticos imitando a
@@ -69,13 +83,12 @@ diferente do sintético, então o acerto real deve ser menor.
 
 ## Limitações
 
-- **Não vê o texto da janela de destino.** O teclado só sabe o que ele mesmo escreveu. Se
-  você clicar em outro ponto do texto ou digitar no teclado físico, a palavra em andamento
-  fica errada até a próxima troca de janela, espaço ou pontuação. Trocar de janela zera o
-  estado sozinho.
-- **Dicionário vem de legendas de filme**, então palavras de escrita técnica podem ter
-  frequência baixa (ex.: "telhado" ganha de "teclado" no deslize). O teclado aprende as que
-  você usa.
+- **Leitura do texto depende do programa.** Bloco de Notas, Word, navegadores e a maioria
+  dos apps expõem o texto; terminais e alguns apps antigos não. Nesses, o teclado volta a
+  saber só o que ele mesmo escreveu.
+- **Dicionário vem de legendas de filme** (200 mil palavras por idioma), então palavras de
+  escrita técnica podem ter frequência baixa (ex.: "telhado" ganha de "teclado" no
+  deslize). O teclado aprende as que você usa.
 - Janelas de programas rodando como administrador não recebem as teclas, a menos que o
   mboard4win também rode como administrador (regra do Windows).
 - Toque na tela: o toque chega como mouse. Ainda não foi testado em tela sensível ao toque.

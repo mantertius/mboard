@@ -5,11 +5,13 @@ namespace Mboard.Engine.Tests;
 public class KeyGridTests
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Letras_desenhadas_batem_com_o_reconhecimento(bool extras)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void Letras_desenhadas_batem_com_o_reconhecimento(bool extras, bool numeros)
     {
-        var g = new KeyGrid(Layer.Letters, extras);
+        var g = new KeyGrid(Layer.Letters, extras, numeros);
         foreach (var k in g.Keys.Where(k => k.Kind == KeyKind.Letter))
         {
             var center = g.ToLetterSpace(k.Rect.Center);
@@ -27,7 +29,12 @@ public class KeyGridTests
     [InlineData(Layer.Symbols, false)]
     public void Teclas_nao_se_sobrepoem_e_cabem_na_largura(Layer layer, bool extras)
     {
-        var g = new KeyGrid(layer, extras);
+        foreach (bool numeros in new[] { false, true })
+            SemSobreposicao(new KeyGrid(layer, extras, numeros));
+    }
+
+    private static void SemSobreposicao(KeyGrid g)
+    {
         foreach (var a in g.Keys)
         {
             Assert.True(a.Rect.X >= 0 && a.Rect.X + a.Rect.W <= 10 + 1e-9, a.ToString());

@@ -2,8 +2,8 @@
 
 `pt-BR.tsv` e `en.tsv` são derivados das listas de frequência de palavras do projeto
 [FrequencyWords](https://github.com/hermitdave/FrequencyWords), de Hermit Dave, geradas a
-partir do corpus OpenSubtitles 2018 (arquivos `content/2018/pt_br/pt_br_50k.txt` e
-`content/2018/en/en_50k.txt`).
+partir do corpus OpenSubtitles 2018 (arquivos `content/2018/pt_br/pt_br_full.txt` e
+`content/2018/en/en_full.txt`, limitados às 120 mil palavras mais frequentes de cada idioma).
 
 O conteúdo dessas listas é licenciado sob
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Os arquivos desta pasta

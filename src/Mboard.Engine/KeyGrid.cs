@@ -26,18 +26,21 @@ public sealed class KeyGrid
 {
     public const double StripHeight = 0.72;
     public const double ExtrasHeight = 0.72;
+    public const double NumberRowHeight = 0.8;
 
     public bool ShowExtras { get; }
+    public bool NumberRow { get; }
     public double MainTop { get; }
     public double TotalHeight => MainTop + 4;
     public IReadOnlyList<KeyDef> Keys { get; }
     public Layer Layer { get; }
 
-    public KeyGrid(Layer layer, bool showExtras)
+    public KeyGrid(Layer layer, bool showExtras, bool numberRow = false)
     {
         Layer = layer;
         ShowExtras = showExtras;
-        MainTop = StripHeight + (showExtras ? ExtrasHeight : 0);
+        NumberRow = numberRow;
+        MainTop = StripHeight + (showExtras ? ExtrasHeight : 0) + (numberRow ? NumberRowHeight : 0);
         var keys = new List<KeyDef>();
 
         keys.Add(new("", KeyKind.Grip, new RectD(0, 0, 0.7, StripHeight)));
@@ -60,6 +63,14 @@ public sealed class KeyGrid
             };
             for (int i = 0; i < extras.Length; i++)
                 keys.Add(new(extras[i].Label, extras[i].Kind, new RectD(i, y, 1, ExtrasHeight), extras[i].Value));
+        }
+
+        if (numberRow)
+        {
+            double y = StripHeight + (showExtras ? ExtrasHeight : 0);
+            string digits = "1234567890";
+            for (int i = 0; i < 10; i++)
+                keys.Add(new(digits[i].ToString(), KeyKind.Symbol, new RectD(i, y, 1, NumberRowHeight), digits[i].ToString()));
         }
 
         double top = MainTop;

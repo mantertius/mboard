@@ -5,33 +5,29 @@ using Mboard.Engine;
 
 namespace Mboard.App;
 
-/// <summary>Dicionários, reconhecimento e sugestões dos dois idiomas, com a troca de
-/// idioma valendo na hora para a sessão de digitação.</summary>
+/// <summary>Os dois idiomas, cada um com o seu dicionário e o seu aprendizado, e a sessão
+/// de digitação que segue o idioma ativo.</summary>
 public sealed class EngineHost
 {
-    private readonly Dictionary<string, (SwipeDecoder Decoder, Suggester Suggester)> _langs = new();
+    private readonly Dictionary<string, LanguageModel> _models = new();
 
-    public UserModel User { get; }
     public TypingSession Session { get; }
     public string Language { get; private set; }
+    public LanguageModel Current => _models[Language];
 
     public EngineHost(string language)
     {
-        User = LoadUser();
         foreach (var lang in Lexicon.EmbeddedLanguages)
-        {
-            var lex = Lexicon.LoadEmbedded(lang);
-            _langs[lang] = (new SwipeDecoder(lex, KeyboardLayout.Qwerty), new Suggester(lex, KeyboardLayout.Qwerty, User));
-        }
-        Language = _langs.ContainsKey(language) ? language : "pt-BR";
-        Session = new TypingSession(() => _langs[Language].Decoder, () => _langs[Language].Suggester, User);
+            _models[lang] = new LanguageModel(Lexicon.LoadEmbedded(lang), LoadUser(lang));
+        Language = _models.ContainsKey(language) ? language : "pt-BR";
+        Session = new TypingSession(() => Current);
     }
 
     public IReadOnlyList<string> Languages => Lexicon.EmbeddedLanguages;
 
     public void SetLanguage(string language)
     {
-        if (!_langs.ContainsKey(language)) return;
+        if (!_models.ContainsKey(language)) return;
         Language = language;
         Session.Reset();
     }
@@ -44,13 +40,17 @@ public sealed class EngineHost
         return list[(i + 1) % list.Count];
     }
 
-    private static UserModel LoadUser()
+    private static UserModel LoadUser(string lang)
     {
         try
         {
-            if (File.Exists(Settings.UserModelPath))
+            string path = Settings.UserModelPath(lang);
+            // A versão 0.1 guardava um arquivo só; ele vira o aprendizado do português.
+            if (!File.Exists(path) && lang == "pt-BR" && File.Exists(Settings.LegacyUserModelPath))
+                path = Settings.LegacyUserModelPath;
+            if (File.Exists(path))
             {
-                using var s = File.OpenRead(Settings.UserModelPath);
+                using var s = File.OpenRead(path);
                 return UserModel.Load(s);
             }
         }
@@ -61,8 +61,12 @@ public sealed class EngineHost
     public void SaveUser()
     {
         Directory.CreateDirectory(Settings.Folder);
-        string tmp = Settings.UserModelPath + ".tmp";
-        using (var s = File.Create(tmp)) User.Save(s);
-        File.Move(tmp, Settings.UserModelPath, overwrite: true);
+        foreach (var (lang, model) in _models)
+        {
+            string path = Settings.UserModelPath(lang);
+            string tmp = path + ".tmp";
+            using (var s = File.Create(tmp)) model.User.Save(s);
+            File.Move(tmp, path, overwrite: true);
+        }
     }
 }

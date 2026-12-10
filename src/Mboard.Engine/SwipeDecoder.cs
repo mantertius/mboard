@@ -43,6 +43,10 @@ public sealed class SwipeDecoder
     /// <summary>Traço mínimo, em teclas, para ser tratado como deslize e não como toque.</summary>
     public const double MinSwipeLength = 0.6;
 
+    /// <summary>Teto do bônus externo (aprendizado do usuário) considerado no corte.</summary>
+    public const double MaxBonus = 8;
+    private const double PruneMargin = 2;
+
     public IReadOnlyList<SwipeCandidate> Decode(IReadOnlyList<PointD> path, int max = 5, Func<string, double>? bonus = null)
     {
         if (path.Count < 2 || Geometry.PathLength(path) < MinSwipeLength) return Array.Empty<SwipeCandidate>();
@@ -62,6 +66,7 @@ public sealed class SwipeDecoder
         // ("e"/"é", "esta"/"está") concorrem só pela frequência.
         var best = new Dictionary<string, (LexEntry Entry, double Score)>(StringComparer.Ordinal);
         var scoredPaths = new Dictionary<string, double>(StringComparer.Ordinal);
+        double bestSoFar = double.NegativeInfinity;
 
         foreach (char s in starts)
             foreach (char e in ends)
@@ -72,24 +77,36 @@ public sealed class SwipeDecoder
                     if (!scoredPaths.TryGetValue(kp, out double geo))
                     {
                         var t = GetTemplate(kp);
+                        // O dicionário vem em ordem de frequência: a primeira palavra com
+                        // este desenho é a mais comum, então serve de teto para as outras.
+                        double ceiling = _opt.FrequencyWeight * entry.LogFreq + MaxBonus;
                         geo = double.NegativeInfinity;
                         if (t.Length <= inputLen * 1.8 + 1.5 && t.Length >= inputLen * 0.45 - 1.5)
                         {
-                            double loc = Geometry.MeanDistance(input, t.Location);
-                            double shape = Geometry.MeanDistance(inputShape, t.Shape);
-                            double pass = PassPenalty(dense, t.Keys);
+                            // Partes baratas primeiro; a de letras visitadas (a mais cara)
+                            // só roda para quem ainda pode entrar entre as melhores.
                             double endDist = path[0].DistanceTo(t.Keys[0]) + path[^1].DistanceTo(t.Keys[^1]);
                             double ratio = Math.Log((t.Length + 1) / (inputLen + 1));
-                            geo = -0.5 * Sq(loc / _opt.LocationSigma)
-                                  - 0.5 * Sq(shape / _opt.ShapeSigma)
-                                  - 0.5 * Sq(pass / _opt.PassSigma)
-                                  - 0.5 * Sq(endDist / _opt.EndSigma)
-                                  - 0.5 * Sq(ratio / _opt.LengthSigma);
+                            double loc = Geometry.MeanDistance(input, t.Location);
+                            double partial = -0.5 * Sq(loc / _opt.LocationSigma)
+                                             - 0.5 * Sq(endDist / _opt.EndSigma)
+                                             - 0.5 * Sq(ratio / _opt.LengthSigma);
+                            if (partial + ceiling >= bestSoFar - PruneMargin)
+                            {
+                                double shape = Geometry.MeanDistance(inputShape, t.Shape);
+                                partial -= 0.5 * Sq(shape / _opt.ShapeSigma);
+                                if (partial + ceiling >= bestSoFar - PruneMargin)
+                                {
+                                    double pass = PassPenalty(dense, t.Keys);
+                                    geo = partial - 0.5 * Sq(pass / _opt.PassSigma);
+                                }
+                            }
                         }
                         scoredPaths[kp] = geo;
                     }
                     if (double.IsNegativeInfinity(geo)) continue;
                     double score = geo + _opt.FrequencyWeight * entry.LogFreq + (bonus?.Invoke(entry.Word) ?? 0);
+                    if (score > bestSoFar) bestSoFar = score;
                     if (!best.TryGetValue(entry.Word.ToLowerInvariant(), out var cur) || score > cur.Score)
                         best[entry.Word.ToLowerInvariant()] = (entry, score);
                 }

@@ -22,7 +22,16 @@ public sealed class Suggester
         _user = user;
     }
 
-    public bool IsKnown(string word) => _lex.Contains(word) || _user.Knows(word);
+    /// <summary>Até esta posição no dicionário a palavra é tida como certa e não se corrige.
+    /// Abaixo disso ela ainda aparece no deslize e nas sugestões, mas perde para um erro de
+    /// digitação de palavra bem mais comum ("teh" existe no corpus e vira "the").</summary>
+    public const int CommonRank = 30000;
+
+    /// <summary>Correções só propõem palavras até esta posição (mantém a busca rápida).</summary>
+    public const int CorrectionRank = 60000;
+
+    public bool IsKnown(string word) =>
+        _user.Knows(word) || (_lex.Get(word) is { } e && (_lex.RankOf(word) < CommonRank || _lex.RankOf(word) >= _lex.LoadedCount));
 
     private double Score(LexEntry e, string? previous, double cost) =>
         e.LogFreq + _user.NextBonus(previous, e.Word) - CostWeight * cost;
@@ -45,7 +54,7 @@ public sealed class Suggester
         if (maxCost > 0)
         {
             for (int len = Math.Max(1, tb.Length - 2); len <= tb.Length + 2; len++)
-                foreach (var e in _lex.ByBaseLength(len))
+                foreach (var e in _lex.ByBaseLengthCommon(len, CorrectionRank))
                 {
                     if (seen.Contains(e)) continue;
                     double c = EditCost(tb, e.Base, maxCost);
@@ -67,6 +76,8 @@ public sealed class Suggester
         var (entry, cost, _) = c[0];
         // Correção com custo alto só vale para palavra bem frequente.
         if (cost > 1.0 && entry.LogFreq < 9) return null;
+        // A digitada existe, só que rara: troca só por uma muito mais comum.
+        if (_lex.Get(typed) is { } own && cost > 0 && entry.LogFreq - own.LogFreq < 4) return null;
         return TextUtil.MatchCase(typed, entry.Word);
     }
 

@@ -28,7 +28,9 @@ public sealed class TypingSession
 {
     private readonly Func<SwipeDecoder> _decoder;
     private readonly Func<Suggester> _suggester;
-    private readonly UserModel _user;
+    private readonly Func<UserModel> _userOf;
+    private readonly Func<string?, string, double> _swipeBonus;
+    private UserModel _user => _userOf();
 
     private string _word = "";
     private bool _pendingSpace;
@@ -51,7 +53,17 @@ public sealed class TypingSession
     {
         _decoder = decoder;
         _suggester = suggester;
-        _user = user;
+        _userOf = () => user;
+        _swipeBonus = user.NextBonus;
+    }
+
+    /// <summary>Sessão que segue o idioma ativo (cada idioma com o seu aprendizado).</summary>
+    public TypingSession(Func<LanguageModel> model)
+    {
+        _decoder = () => model().Decoder;
+        _suggester = () => model().Suggester;
+        _userOf = () => model().User;
+        _swipeBonus = (p, w) => model().SwipeBonus(p, w);
     }
 
     /// <summary>Maiúscula deve valer para a próxima letra?</summary>
@@ -66,6 +78,8 @@ public sealed class TypingSession
         _lastWasSpaceAfterWord = false;
         _lastCorrection = null;
         SentenceStart = true;
+        _tail = "";
+        _tailFromStart = false;
         Suggestions = Array.Empty<Suggestion>();
     }
 
@@ -111,7 +125,7 @@ public sealed class TypingSession
         return op + new EditOp(0, trailing);
     }
 
-    public EditOp TypeLetter(string letter)
+    private EditOp TypeLetterCore(string letter)
     {
         var op = EditOp.None;
         if (_pendingSpace)
@@ -130,7 +144,7 @@ public sealed class TypingSession
         return op + new EditOp(0, cased);
     }
 
-    public EditOp Space()
+    private EditOp SpaceCore()
     {
         EditOp op;
         if (_word.Length > 0)
@@ -156,7 +170,7 @@ public sealed class TypingSession
         return op;
     }
 
-    public EditOp Backspace()
+    private EditOp BackspaceCore()
     {
         _lastWasSpaceAfterWord = false;
         if (_lastCorrection is { } lc)
@@ -191,9 +205,9 @@ public sealed class TypingSession
     }
 
     /// <summary>Deslize sobre as letras, em unidades de tecla.</summary>
-    public EditOp Swipe(IReadOnlyList<PointD> path)
+    private EditOp SwipeCore(IReadOnlyList<PointD> path)
     {
-        var cands = _decoder().Decode(path, 4, w => _user.NextBonus(_previous, w));
+        var cands = _decoder().Decode(path, 4, w => _swipeBonus(_previous, w));
         if (cands.Count == 0) return EditOp.None;
 
         var op = EditOp.None;
@@ -202,7 +216,7 @@ public sealed class TypingSession
             op += _pendingSpace ? Pass(() => Commit(_word)) : FinishWord("");
             op += new EditOp(0, " ");
         }
-        else if (_pendingSpace)
+        else if (_pendingSpace || NeedsLeadingSpace())
         {
             op += new EditOp(0, " ");
         }
@@ -219,10 +233,132 @@ public sealed class TypingSession
         return op + new EditOp(0, word);
     }
 
+
+    // ------------------------------------------------------------ texto já escrito
+    // O teclado não lê a janela de destino; guarda o fim do que ele mesmo escreveu,
+    // para saber se precisa de espaço antes da próxima palavra e para retomar a
+    // palavra anterior quando se apaga até ela.
+
+    private const int TailMax = 200;
+    private string _tail = "";
+    private bool _tailFromStart = true;
+    private bool _syncing;
+
+    /// <summary>O fim do texto que o teclado escreveu desde o último <see cref="Reset"/>.</summary>
+    public string KnownText => _tail;
+
+    private EditOp Track(EditOp op)
+    {
+        if (op.Backspaces > _tail.Length)
+        {
+            _tail = "";
+            _tailFromStart = false;
+        }
+        else
+        {
+            _tail = _tail[..^op.Backspaces];
+        }
+        _tail += op.Text;
+        if (op.PressEnter) _tail += "\n";
+        if (_tail.Length > TailMax)
+        {
+            _tail = _tail[^TailMax..];
+            _tailFromStart = false;
+        }
+        return op;
+    }
+
+    private static bool Wordish(char c) => char.IsLetter(c) || c == '\'' || c == '\u2019';
+
+    /// <summary>Palavra nova colada no texto anterior precisa de espaço antes?</summary>
+    private bool NeedsLeadingSpace()
+    {
+        if (_tail.Length == 0) return false;
+        char c = _tail[^1];
+        return char.IsLetterOrDigit(c) || c is '.' or ',' or '!' or '?' or ';' or ':' or '%' or ')' or '"';
+    }
+
+    /// <summary>Depois de apagar até sair da palavra: retoma a palavra que ficou antes do
+    /// cursor (sem autocorrigir de novo) e decide se a próxima letra começa frase.</summary>
+    private void ResumeFromTail()
+    {
+        if (_word.Length > 0) return;
+        int i = _tail.Length;
+        while (i > 0 && Wordish(_tail[i - 1])) i--;
+        _word = _tail[i..];
+        _pendingSpace = false;
+        _suppressAutocorrect = _word.Length > 0;
+        if (_word.Length > 0 && !_syncing) _previous = null;
+        string before = _tail[..i].TrimEnd(' ');
+        SentenceStart = _word.Length == 0 &&
+            (before.Length == 0 ? _tailFromStart : before[^1] is '.' or '!' or '?' or '\n');
+        Suggestions = _word.Length > 0 ? _suggester().ForWord(_word, null) : _suggester().NextWords(_previous);
+    }
+
+    public EditOp TypeLetter(string letter) => Track(TypeLetterCore(letter));
+
+    public EditOp Space() => Track(SpaceCore());
+
+    public EditOp Backspace()
+    {
+        var op = Track(BackspaceCore());
+        ResumeFromTail();
+        return op;
+    }
+
+    public EditOp Swipe(IReadOnlyList<PointD> path) => Track(SwipeCore(path));
+
+    public EditOp Pick(int index) => Track(PickCore(index));
+
+    public EditOp Punctuation(char c) => Track(PunctuationCore(c));
+
+    public EditOp Symbol(string s) => Track(SymbolCore(s));
+
+    public EditOp Enter() => Track(EnterCore());
+
+    /// <summary>Texto antes do cursor lido da janela de destino. Se não bate com o que o
+    /// teclado acha que escreveu (a pessoa clicou em outro ponto, usou o teclado físico,
+    /// trocou de campo), recomeça a partir dele: retoma a palavra sob o cursor, decide
+    /// maiúscula e espaço pelo texto real e usa a palavra anterior para prever a próxima.</summary>
+    public void SyncContext(string? before)
+    {
+        if (before is null) return;
+        bool fromStart = before.Length <= TailMax;
+        string b = fromStart ? before : before[^TailMax..];
+        if (b == _tail || (_tail.Length > 0 && b.Length >= _tail.Length && b.EndsWith(_tail, StringComparison.Ordinal)))
+        {
+            _tail = b;
+            _tailFromStart = fromStart;
+            return;
+        }
+        _word = "";
+        _pendingSpace = false;
+        _lastCorrection = null;
+        _lastWasSpaceAfterWord = b.EndsWith(' ') && b.Length > 1 && Wordish(b[^2]);
+        _tail = b;
+        _tailFromStart = fromStart;
+        _previous = PreviousWordIn(b);
+        _syncing = true;
+        try { ResumeFromTail(); } finally { _syncing = false; }
+    }
+
+    private static string? PreviousWordIn(string text)
+    {
+        int i = text.Length;
+        while (i > 0 && Wordish(text[i - 1])) i--;          // palavra sob o cursor
+        int end = i;
+        while (end > 0 && text[end - 1] == ' ') end--;
+        if (end == i && i != text.Length) return null;      // cursor colado em pontuação
+        if (end > 0 && !Wordish(text[end - 1])) return null; // pontuação antes: frase nova
+        int start = end;
+        while (start > 0 && Wordish(text[start - 1])) start--;
+        return start < end ? text[start..end] : null;
+    }
+
     private static EditOp Pass(Action a) { a(); return EditOp.None; }
 
     /// <summary>Troca a palavra em andamento pela sugestão escolhida (ou escreve a previsão).</summary>
-    public EditOp Pick(int index)
+    private EditOp PickCore(int index)
     {
         if (index < 0 || index >= Suggestions.Count) return EditOp.None;
         var s = Suggestions[index];
@@ -240,7 +376,7 @@ public sealed class TypingSession
             return op;
         }
 
-        var lead = _pendingSpace ? new EditOp(0, " ") : EditOp.None;
+        var lead = _pendingSpace || NeedsLeadingSpace() ? new EditOp(0, " ") : EditOp.None;
         string w = CaseFor(s.Text);
         ConsumeShift();
         SentenceStart = false;
@@ -251,7 +387,7 @@ public sealed class TypingSession
     }
 
     /// <summary>Pontuação que gruda na palavra: . , ? ! ; :</summary>
-    public EditOp Punctuation(char c)
+    private EditOp PunctuationCore(char c)
     {
         var op = EditOp.None;
         if (_word.Length > 0) op = _pendingSpace ? Pass(() => Commit(_word)) : FinishWord("");
@@ -265,7 +401,7 @@ public sealed class TypingSession
     }
 
     /// <summary>Número ou símbolo solto (não entra na palavra).</summary>
-    public EditOp Symbol(string s)
+    private EditOp SymbolCore(string s)
     {
         var op = EditOp.None;
         if (_word.Length > 0)
@@ -287,7 +423,7 @@ public sealed class TypingSession
         return op + new EditOp(0, s);
     }
 
-    public EditOp Enter()
+    private EditOp EnterCore()
     {
         var op = _word.Length > 0 ? (_pendingSpace ? Pass(() => Commit(_word)) : FinishWord("")) : EditOp.None;
         _lastCorrection = null;

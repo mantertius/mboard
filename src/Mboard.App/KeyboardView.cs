@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -10,41 +11,36 @@ using Mboard.Engine;
 
 namespace Mboard.App;
 
-/// <summary>O teclado desenhado à mão: teclas, sugestões, rastro do deslize e o balão
-/// de acentos. Recebe mouse, caneta e toque (o toque chega promovido a mouse).</summary>
+/// <summary>O teclado desenhado à mão: teclas, sugestões, rastro do deslize, prévia da
+/// tecla e o balão de acentos. Recebe mouse, caneta e toque (o toque chega como mouse).</summary>
 public sealed class KeyboardView : FrameworkElement
 {
-    private static readonly Brush Background = Frozen(Color.FromRgb(0x1C, 0x1D, 0x22));
-    private static readonly Brush KeyFill = Frozen(Color.FromRgb(0x33, 0x35, 0x3D));
-    private static readonly Brush SpecialFill = Frozen(Color.FromRgb(0x25, 0x27, 0x2E));
-    private static readonly Brush PressedFill = Frozen(Color.FromRgb(0x4A, 0x4D, 0x58));
-    private static readonly Brush AccentFill = Frozen(Color.FromRgb(0x2F, 0x9E, 0x8F));
-    private static readonly Brush TextBrush = Frozen(Color.FromRgb(0xEC, 0xEC, 0xEE));
-    private static readonly Brush DimText = Frozen(Color.FromRgb(0x9A, 0x9C, 0xA6));
-    private static readonly Brush TrailBrush = Frozen(Color.FromArgb(0xB0, 0x2F, 0x9E, 0x8F));
     private static readonly Typeface Face = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private static readonly Typeface Bold = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
-    private static Brush Frozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
-
     private readonly EngineHost _engine;
+    private readonly Settings _settings;
+    private Theme _theme;
     private KeyGrid _grid;
     private Layer _layer = Layer.Letters;
-    private bool _showExtras;
 
-    // Estado do toque em andamento.
+    // Toque em andamento.
     private KeyDef? _pressed;
     private Point _pressPos;
     private readonly List<PointD> _path = new();
     private readonly List<Point> _trail = new();
     private bool _swiping;
     private bool _draggingWindow;
+    private bool _layerSlide;
+    private KeyDef? _hover;
     private Point _dragStart;
     private IReadOnlyList<string>? _popup;
     private KeyDef? _popupKey;
     private int _popupIndex;
+    private Task<string?>? _context;
+    private DateTime _lastOutput = DateTime.MinValue;
 
-    private readonly DispatcherTimer _longPress = new() { Interval = TimeSpan.FromMilliseconds(420) };
+    private readonly DispatcherTimer _longPress = new();
     private readonly DispatcherTimer _repeat = new();
     private DateTime _lastShiftTap = DateTime.MinValue;
     private readonly Dictionary<string, (bool On, bool Locked, DateTime LastTap)> _mods = new()
@@ -54,41 +50,42 @@ public sealed class KeyboardView : FrameworkElement
         ["win"] = (false, false, DateTime.MinValue),
     };
 
-    public double KeyWidth { get; private set; }
-    public double KeyHeight => KeyWidth * 1.05;
+    public double KeyWidth => _settings.KeySize;
+    public double KeyHeight => _settings.KeySize * _settings.KeyHeightRatio;
 
     public event Action? HideRequested;
     public event Action? MenuRequested;
     public event Action<double, double>? DragBy;
     public event Action? DragEnded;
     public event Action? LanguageChanged;
+    /// <summary>Qualquer toque no teclado (para a transparência por inatividade).</summary>
+    public event Action? Activity;
 
-    public KeyboardView(EngineHost engine, double keyWidth, bool showExtras)
+    public KeyboardView(EngineHost engine, Settings settings)
     {
         _engine = engine;
-        KeyWidth = keyWidth;
-        _showExtras = showExtras;
-        _grid = new KeyGrid(_layer, showExtras);
+        _settings = settings;
+        _theme = Theme.From(settings);
+        _grid = new KeyGrid(_layer, settings.ShowExtras, settings.NumberRow);
         Focusable = false;
         Stylus.SetIsPressAndHoldEnabled(this, false);
         Stylus.SetIsFlicksEnabled(this, false);
         Stylus.SetIsTapFeedbackEnabled(this, false);
         _longPress.Tick += (_, _) => OnLongPress();
         _repeat.Tick += (_, _) => OnRepeat();
-        UpdateSize();
+        ApplySettings();
     }
 
-    public void SetKeyWidth(double w) { KeyWidth = w; UpdateSize(); }
-
-    public void SetShowExtras(bool v)
+    /// <summary>Relê a personalização (tema, tamanho, linhas extras, digitação).</summary>
+    public void ApplySettings()
     {
-        _showExtras = v;
-        _grid = new KeyGrid(_layer, v);
-        UpdateSize();
-    }
-
-    private void UpdateSize()
-    {
+        _theme = Theme.From(_settings);
+        _grid = new KeyGrid(_layer, _settings.ShowExtras, _settings.NumberRow);
+        _longPress.Interval = TimeSpan.FromMilliseconds(Math.Clamp(_settings.LongPressMs, 150, 1500));
+        var s = _engine.Session;
+        s.AutoCorrect = _settings.AutoCorrect;
+        s.AutoCapitalize = _settings.AutoCapitalize;
+        s.DoubleSpacePeriod = _settings.DoubleSpacePeriod;
         Width = 10 * KeyWidth;
         Height = _grid.TotalHeight * KeyHeight;
         InvalidateVisual();
@@ -109,7 +106,9 @@ public sealed class KeyboardView : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
-        dc.DrawRectangle(Background, null, new Rect(0, 0, ActualWidth, ActualHeight));
+        var t = _theme;
+        double radius = _settings.KeyRadius, gap = _settings.KeyGap, fs = _settings.FontScale;
+        dc.DrawRoundedRectangle(t.Background, null, new Rect(0, 0, ActualWidth, ActualHeight), radius + 2, radius + 2);
         double dip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         var s = _engine.Session;
         bool upper = s.UpperNext;
@@ -117,27 +116,32 @@ public sealed class KeyboardView : FrameworkElement
         foreach (var k in _grid.Keys)
         {
             var r = ToPixels(k.Rect);
-            var inner = new Rect(r.X + 3, r.Y + 3, Math.Max(0, r.Width - 6), Math.Max(0, r.Height - 6));
+            var inner = new Rect(r.X + gap, r.Y + gap, Math.Max(0, r.Width - 2 * gap), Math.Max(0, r.Height - 2 * gap));
             switch (k.Kind)
             {
                 case KeyKind.Suggestion:
                     DrawSuggestion(dc, k, inner, dip);
                     continue;
                 case KeyKind.Grip:
-                    DrawText(dc, "::", inner, DimText, Face, KeyHeight * 0.3, dip);
+                    DrawText(dc, "::", inner, t.Dim, Face, KeyHeight * 0.3 * fs, dip);
                     continue;
                 case KeyKind.Menu:
                 case KeyKind.Hide:
-                    DrawText(dc, k.Label, inner, DimText, Face, KeyHeight * 0.3, dip);
+                    if (ReferenceEquals(k, _pressed)) dc.DrawRoundedRectangle(t.Pressed, null, inner, radius, radius);
+                    DrawText(dc, k.Label, inner, t.Dim, Face, KeyHeight * 0.3 * fs, dip);
                     continue;
             }
 
-            Brush fill = k.Kind is KeyKind.Letter or KeyKind.Symbol or KeyKind.Space or KeyKind.Punctuation ? KeyFill : SpecialFill;
-            if (k.Kind == KeyKind.Enter) fill = AccentFill;
-            if (k.Kind == KeyKind.Shift && s.Shift != ShiftState.Off) fill = AccentFill;
-            if (k.Kind == KeyKind.Modifier && _mods[k.Value].On) fill = AccentFill;
-            if (ReferenceEquals(k, _pressed) && !_swiping) fill = PressedFill;
-            dc.DrawRoundedRectangle(fill, null, inner, 6, 6);
+            bool plain = k.Kind is KeyKind.Letter or KeyKind.Symbol or KeyKind.Space or KeyKind.Punctuation;
+            Brush? fill = plain ? (_settings.KeyBorders ? t.Key : null) : t.Special;
+            Brush text = t.Text;
+            bool active = (k.Kind == KeyKind.Enter)
+                          || (k.Kind == KeyKind.Shift && s.Shift != ShiftState.Off)
+                          || (k.Kind == KeyKind.Modifier && _mods[k.Value].On);
+            if (active) { fill = t.Accent; text = t.AccentText; }
+            bool down = ReferenceEquals(k, _pressed) && !_swiping && !_layerSlide;
+            if (down || (_layerSlide && ReferenceEquals(k, _hover))) fill = t.Pressed;
+            if (fill is not null) dc.DrawRoundedRectangle(fill, null, inner, radius, radius);
 
             string label = k.Kind switch
             {
@@ -145,15 +149,13 @@ public sealed class KeyboardView : FrameworkElement
                 KeyKind.Language => _engine.Language == "pt-BR" ? "PT" : "EN",
                 KeyKind.Space => _engine.Language == "pt-BR" ? "português" : "English",
                 KeyKind.Shift => s.Shift == ShiftState.Locked ? "CAPS" : "Shift",
-                KeyKind.Backspace => "Apagar",
                 _ => k.Label,
             };
-            double size = k.Kind is KeyKind.Letter or KeyKind.Symbol or KeyKind.Punctuation ? KeyHeight * 0.38 : KeyHeight * 0.24;
-            var brush = k.Kind == KeyKind.Space ? DimText : TextBrush;
-            DrawText(dc, label, inner, brush, Face, size, dip);
+            double size = (plain && k.Kind != KeyKind.Space ? KeyHeight * 0.38 : KeyHeight * 0.24) * fs;
+            DrawText(dc, label, inner, k.Kind == KeyKind.Space ? t.Dim : text, Face, size, dip);
         }
 
-        if (_trail.Count > 1)
+        if (_settings.ShowTrail && _trail.Count > 1)
         {
             var geo = new StreamGeometry();
             using (var g = geo.Open())
@@ -161,11 +163,28 @@ public sealed class KeyboardView : FrameworkElement
                 g.BeginFigure(_trail[0], false, false);
                 g.PolyLineTo(_trail.Skip(1).ToList(), true, true);
             }
-            var pen = new Pen(TrailBrush, KeyWidth * 0.12) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+            var pen = new Pen(t.Trail, KeyWidth * 0.12) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
             dc.DrawGeometry(null, pen, geo);
         }
 
+        // Prévia da tecla acima do dedo, como nos celulares.
+        if (_settings.KeyPopup && _pressed is { } pk && !_swiping && _popup is null
+            && pk.Kind is KeyKind.Letter or KeyKind.Symbol or KeyKind.Punctuation)
+            DrawPreview(dc, pk, upper, dip);
+        if (_layerSlide && _hover is { } hk && hk.Kind is KeyKind.Symbol or KeyKind.Punctuation)
+            DrawPreview(dc, hk, false, dip);
+
         if (_popup is not null && _popupKey is not null) DrawPopup(dc, dip);
+    }
+
+    private void DrawPreview(DrawingContext dc, KeyDef k, bool upper, double dip)
+    {
+        var r = ToPixels(k.Rect);
+        double h = KeyHeight * 1.1;
+        var box = new Rect(r.X - KeyWidth * 0.1, Math.Max(0, r.Y - h - 2), r.Width + KeyWidth * 0.2, h);
+        dc.DrawRoundedRectangle(_theme.Special, new Pen(_theme.Accent, 1), box, _settings.KeyRadius + 2, _settings.KeyRadius + 2);
+        string label = k.Kind == KeyKind.Letter && upper ? k.Label.ToUpperInvariant() : k.Label;
+        DrawText(dc, label, box, _theme.Text, Face, KeyHeight * 0.55 * _settings.FontScale, dip);
     }
 
     private void DrawSuggestion(DrawingContext dc, KeyDef k, Rect r, double dip)
@@ -178,27 +197,24 @@ public sealed class KeyboardView : FrameworkElement
         var sug = list[index];
         bool hasAuto = list.Any(x => x.IsAutocorrect);
         string text = sug.Kind == SuggestionKind.Literal && hasAuto ? $"\"{sug.Text}\"" : sug.Text;
-        if (ReferenceEquals(k, _pressed)) dc.DrawRoundedRectangle(PressedFill, null, r, 6, 6);
-        DrawText(dc, text, r, TextBrush, index == 0 ? Bold : Face, KeyHeight * 0.3, dip);
+        if (ReferenceEquals(k, _pressed)) dc.DrawRoundedRectangle(_theme.Pressed, null, r, _settings.KeyRadius, _settings.KeyRadius);
+        DrawText(dc, text, r, _theme.Text, index == 0 ? Bold : Face, KeyHeight * 0.3 * _settings.FontScale, dip);
         if (slot < 2)
-            dc.DrawRectangle(SpecialFill, null, new Rect(r.Right + 2, r.Y + r.Height * 0.25, 1, r.Height * 0.5));
+            dc.DrawRectangle(_theme.Special, null, new Rect(r.Right + 2, r.Y + r.Height * 0.25, 1, r.Height * 0.5));
     }
 
     private void DrawPopup(DrawingContext dc, double dip)
     {
-        var kr = ToPixels(_popupKey!.Rect);
+        var box = PopupRect();
         double w = KeyWidth, h = KeyHeight;
-        double total = w * _popup!.Count;
-        double x = Math.Clamp(kr.X + kr.Width / 2 - total / 2, 0, Math.Max(0, ActualWidth - total));
-        double y = Math.Max(0, kr.Y - h);
-        dc.DrawRoundedRectangle(SpecialFill, new Pen(AccentFill, 1), new Rect(x, y, total, h), 8, 8);
+        dc.DrawRoundedRectangle(_theme.Special, new Pen(_theme.Accent, 1), box, 8, 8);
         bool upper = _engine.Session.UpperNext;
-        for (int i = 0; i < _popup.Count; i++)
+        for (int i = 0; i < _popup!.Count; i++)
         {
-            var cell = new Rect(x + i * w + 3, y + 3, w - 6, h - 6);
-            if (i == _popupIndex) dc.DrawRoundedRectangle(AccentFill, null, cell, 6, 6);
+            var cell = new Rect(box.X + i * w + 3, box.Y + 3, w - 6, h - 6);
+            if (i == _popupIndex) dc.DrawRoundedRectangle(_theme.Accent, null, cell, 6, 6);
             string v = upper ? _popup[i].ToUpperInvariant() : _popup[i];
-            DrawText(dc, v, cell, TextBrush, Face, h * 0.38, dip);
+            DrawText(dc, v, cell, i == _popupIndex ? _theme.AccentText : _theme.Text, Face, h * 0.38 * _settings.FontScale, dip);
         }
     }
 
@@ -212,7 +228,7 @@ public sealed class KeyboardView : FrameworkElement
 
     private static void DrawText(DrawingContext dc, string text, Rect r, Brush brush, Typeface face, double size, double dip)
     {
-        if (string.IsNullOrEmpty(text) || r.Width <= 0) return;
+        if (string.IsNullOrEmpty(text) || r.Width <= 0 || size <= 0) return;
         var ft = new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, face, size, brush, dip)
         {
             MaxTextWidth = r.Width,
@@ -223,20 +239,85 @@ public sealed class KeyboardView : FrameworkElement
         dc.DrawText(ft, new Point(r.X, r.Y + (r.Height - ft.Height) / 2));
     }
 
+    // ------------------------------------------------------------------ contexto
+
+    /// <summary>Começa a ler o texto do campo em foco. Logo depois de o teclado escrever,
+    /// o programa de destino pode ainda não ter processado as teclas; aí não lê.</summary>
+    private void BeginContextRead()
+    {
+        _context = null;
+        if (!_settings.ReadContext) return;
+        if ((DateTime.UtcNow - _lastOutput).TotalMilliseconds < 350) return;
+        _context = ContextReader.BeginRead();
+    }
+
+    private void SyncContext()
+    {
+        var task = _context;
+        _context = null;
+        if (task is null) return;
+        string? text = ContextReader.Wait(task);
+        if (text is not null) _engine.Session.SyncContext(text);
+    }
+
     // ------------------------------------------------------------------ entrada
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        Activity?.Invoke();
+        if (e.LeftButton != MouseButtonState.Pressed) return;
+        var pos = e.GetPosition(this);
+
+        if (_draggingWindow)
+        {
+            DragBy?.Invoke(pos.X - _dragStart.X, pos.Y - _dragStart.Y);
+            return;
+        }
+
+        if (_layerSlide)
+        {
+            var h = _grid.HitTest(ToUnits(pos));
+            if (!ReferenceEquals(h, _hover)) { _hover = h; InvalidateVisual(); }
+            return;
+        }
+
+        if (_popup is not null)
+        {
+            var pr = PopupRect();
+            _popupIndex = pos.X < pr.X || pos.X > pr.Right ? -1 : Math.Clamp((int)((pos.X - pr.X) / KeyWidth), 0, _popup.Count - 1);
+            InvalidateVisual();
+            return;
+        }
+
+        if (_pressed?.Kind != KeyKind.Letter) return;
+        if (!_swiping && _settings.GestureTyping && (pos - _pressPos).Length / KeyWidth > SwipeDecoder.MinSwipeLength)
+        {
+            _swiping = true;
+            _longPress.Stop();
+        }
+        _path.Add(_grid.ToLetterSpace(ToUnits(pos)));
+        _trail.Add(pos);
+        if (_swiping) InvalidateVisual();
+    }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
+        Activity?.Invoke();
         var pos = e.GetPosition(this);
         var key = _grid.HitTest(ToUnits(pos));
         _pressed = key;
         _pressPos = pos;
         _swiping = false;
+        _layerSlide = false;
         _path.Clear();
         _trail.Clear();
         CaptureMouse();
         e.Handled = true;
         if (key is null) return;
+
+        if (key.Kind is KeyKind.Letter or KeyKind.Symbol or KeyKind.Punctuation or KeyKind.Space
+            or KeyKind.Enter or KeyKind.Suggestion or KeyKind.Backspace)
+            BeginContextRead();
 
         switch (key.Kind)
         {
@@ -250,42 +331,19 @@ public sealed class KeyboardView : FrameworkElement
                 if (KeyGrid.Variants(key.Value[0]).Count > 0) _longPress.Start();
                 break;
             case KeyKind.Backspace:
+                SyncContext();
                 Apply(_engine.Session.Backspace());
                 _repeat.Interval = TimeSpan.FromMilliseconds(450);
                 _repeat.Start();
                 break;
+            case KeyKind.Layer:
+                // Segurar ?123 e deslizar até um símbolo escreve o símbolo e volta às letras.
+                SwitchLayer(_layer == Layer.Letters ? Layer.Symbols : Layer.Letters);
+                _layerSlide = true;
+                _hover = null;
+                break;
         }
         InvalidateVisual();
-    }
-
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        if (e.LeftButton != MouseButtonState.Pressed) return;
-        var pos = e.GetPosition(this);
-
-        if (_draggingWindow)
-        {
-            DragBy?.Invoke(pos.X - _dragStart.X, pos.Y - _dragStart.Y);
-            return;
-        }
-
-        if (_popup is not null)
-        {
-            var pr = PopupRect();
-            _popupIndex = pos.X < pr.X || pos.X > pr.Right ? -1 : Math.Clamp((int)((pos.X - pr.X) / KeyWidth), 0, _popup.Count - 1);
-            InvalidateVisual();
-            return;
-        }
-
-        if (_pressed?.Kind != KeyKind.Letter || _engine.Session == null) return;
-        if (!_swiping && (pos - _pressPos).Length / KeyWidth > SwipeDecoder.MinSwipeLength)
-        {
-            _swiping = true;
-            _longPress.Stop();
-        }
-        _path.Add(_grid.ToLetterSpace(ToUnits(pos)));
-        _trail.Add(pos);
-        if (_swiping) InvalidateVisual();
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
@@ -304,31 +362,58 @@ public sealed class KeyboardView : FrameworkElement
                 DragEnded?.Invoke();
                 return;
             }
+            if (_layerSlide)
+            {
+                var target = _grid.HitTest(ToUnits(pos));
+                if (target is not null && target.Kind is KeyKind.Symbol or KeyKind.Punctuation)
+                {
+                    BeginContextRead();
+                    Tap(target);
+                    SwitchLayer(Layer.Letters);
+                }
+                // Soltou no próprio ?123: fica na camada nova, como um toque normal.
+                return;
+            }
             if (_popup is not null)
             {
-                if (_popupIndex >= 0) Apply(_engine.Session.TypeLetter(_popup[_popupIndex]));
+                if (_popupIndex >= 0)
+                {
+                    SyncContext();
+                    Apply(_engine.Session.TypeLetter(_popup[_popupIndex]));
+                }
                 return;
             }
             if (_swiping)
             {
                 if (AnyModifier()) { ClearOneShotModifiers(); return; }
+                SyncContext();
                 Apply(_engine.Session.Swipe(_path.ToList()));
                 return;
             }
             // Toque: vale a tecla onde o dedo saiu, para corrigir arrastando de leve.
             var key = _grid.HitTest(ToUnits(pos)) ?? _pressed;
-            if (key is not null && _pressed is not null && key.Kind != KeyKind.Backspace) Tap(key);
+            if (key is not null && _pressed is not null && key.Kind is not (KeyKind.Backspace or KeyKind.Layer)) Tap(key);
         }
         finally
         {
             _pressed = null;
             _swiping = false;
+            _layerSlide = false;
+            _hover = null;
             _popup = null;
             _popupKey = null;
+            _context = null;
             _path.Clear();
             _trail.Clear();
             InvalidateVisual();
         }
+    }
+
+    private void SwitchLayer(Layer layer)
+    {
+        _layer = layer;
+        _grid = new KeyGrid(_layer, _settings.ShowExtras, _settings.NumberRow);
+        InvalidateVisual();
     }
 
     private void OnLongPress()
@@ -352,6 +437,8 @@ public sealed class KeyboardView : FrameworkElement
     private void Tap(KeyDef key)
     {
         var s = _engine.Session;
+        if (key.Kind is KeyKind.Letter or KeyKind.Symbol or KeyKind.Punctuation or KeyKind.Space or KeyKind.Enter or KeyKind.Suggestion)
+            SyncContext();
         switch (key.Kind)
         {
             case KeyKind.Letter:
@@ -365,7 +452,7 @@ public sealed class KeyboardView : FrameworkElement
                     s.Reset();
                     break;
                 }
-                if (key.Kind == KeyKind.Letter || (key.Value == "'" && s.CurrentWord.Length > 0 && _engine.Language == "en"))
+                if (key.Kind == KeyKind.Letter)
                     Apply(s.TypeLetter(key.Value));
                 else
                     Apply(s.Symbol(key.Value));
@@ -385,10 +472,6 @@ public sealed class KeyboardView : FrameworkElement
                 else if ((now - _lastShiftTap).TotalMilliseconds < 350) s.Shift = ShiftState.Locked;
                 else s.Shift = s.Shift == ShiftState.Off ? ShiftState.Once : ShiftState.Off;
                 _lastShiftTap = now;
-                break;
-            case KeyKind.Layer:
-                _layer = _layer == Layer.Letters ? Layer.Symbols : Layer.Letters;
-                _grid = new KeyGrid(_layer, _showExtras);
                 break;
             case KeyKind.Language:
                 _engine.SetLanguage(_engine.NextLanguage());
@@ -431,6 +514,7 @@ public sealed class KeyboardView : FrameworkElement
         ClearOneShotModifiers();
         // O cursor saiu do lugar: a palavra em andamento não é mais a de antes.
         _engine.Session.Reset();
+        _lastOutput = DateTime.UtcNow;
     }
 
     private void ToggleModifier(string name)
@@ -461,7 +545,11 @@ public sealed class KeyboardView : FrameworkElement
 
     private void Apply(EditOp op)
     {
-        if (!op.IsEmpty) InputSender.Apply(op);
+        if (!op.IsEmpty)
+        {
+            InputSender.Apply(op);
+            _lastOutput = DateTime.UtcNow;
+        }
         InvalidateVisual();
     }
 }

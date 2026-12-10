@@ -1,9 +1,10 @@
 name: build
 
+# Todo push na master vira uma release nova (v<version.txt>.<número do build>), e o
+# teclado avisa quem estiver usando que há versão nova.
 on:
   push:
     branches: [master]
-    tags: ['v*']
   pull_request:
 
 permissions:
@@ -17,19 +18,26 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+      - name: Versão
+        id: v
+        shell: bash
+        run: echo "version=$(tr -d '[:space:]' < version.txt).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
       - name: Testes do motor
         run: dotnet test tests/Mboard.Engine.Tests -c Release
       - name: Gerar o executável
         run: >
           dotnet publish src/Mboard.App -c Release -r win-x64 --self-contained true
           -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
-          -p:EnableCompressionInSingleFile=true -o publish
+          -p:EnableCompressionInSingleFile=true -p:Version=${{ steps.v.outputs.version }} -o publish
       - uses: actions/upload-artifact@v4
         with:
           name: mboard4win-win-x64
           path: publish/mboard4win.exe
-      - name: Publicar versão
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publicar release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" publish/mboard4win.exe --generate-notes
+        shell: bash
+        run: >
+          gh release create "v${{ steps.v.outputs.version }}" publish/mboard4win.exe
+          --target "${{ github.sha }}" --title "mboard4win ${{ steps.v.outputs.version }}" --generate-notes
