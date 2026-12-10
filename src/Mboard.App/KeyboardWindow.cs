@@ -4,6 +4,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using Mboard.Engine;
 using static Mboard.App.NativeMethods;
 
 namespace Mboard.App;
@@ -18,6 +19,10 @@ public sealed class KeyboardWindow : Window
     private IntPtr _hwnd;
     private IntPtr _lastForeground;
     private bool _faded;
+    private DateTime _lastActivity = DateTime.UtcNow;
+
+    /// <summary>Segundo estágio de inatividade: o app esconde o teclado e mostra o botão.</summary>
+    public event Action? CollapseRequested;
 
     public KeyboardView View { get; }
 
@@ -45,7 +50,7 @@ public sealed class KeyboardWindow : Window
         Loaded += (_, _) => PlaceWindow();
         IsVisibleChanged += (_, _) => { if (IsVisible) Wake(); };
         _focusWatch.Tick += (_, _) => WatchForeground();
-        _idle.Tick += (_, _) => FadeOut();
+        _idle.Tick += (_, _) => OnIdleTick();
         ApplySettings();
     }
 
@@ -53,32 +58,56 @@ public sealed class KeyboardWindow : Window
     public void ApplySettings()
     {
         View.ApplySettings();
-        _idle.Interval = TimeSpan.FromSeconds(Math.Clamp(_settings.IdleSeconds, 1, 600));
         Wake();
     }
 
     private double FullOpacity => Math.Clamp(_settings.Opacity, 0.2, 1);
 
+    private IdleStages Stages => new(_settings.IdleFade, Math.Clamp(_settings.IdleSeconds, 1, 600),
+        _settings.IdleCollapse, Math.Clamp(_settings.IdleCollapseSeconds, 1, 3600));
+
+    private double IdleFor => (DateTime.UtcNow - _lastActivity).TotalSeconds;
+
     /// <summary>Volta à opacidade normal e recomeça a contar o tempo sem uso.</summary>
     private void Wake()
     {
-        _idle.Stop();
+        _lastActivity = DateTime.UtcNow;
         if (_faded || Math.Abs(Opacity - FullOpacity) > 0.001)
         {
             BeginAnimation(OpacityProperty, null);
             Opacity = FullOpacity;
             _faded = false;
         }
-        if (_settings.IdleFade && IsVisible) _idle.Start();
+        Schedule();
     }
 
-    private void FadeOut()
+    private void Schedule()
     {
         _idle.Stop();
-        if (!_settings.IdleFade || IsMouseOver) { if (_settings.IdleFade) _idle.Start(); return; }
-        double target = Math.Clamp(_settings.IdleOpacity, 0.05, FullOpacity);
-        _faded = true;
-        BeginAnimation(OpacityProperty, new DoubleAnimation(target, TimeSpan.FromMilliseconds(600)) { FillBehavior = FillBehavior.HoldEnd });
+        if (!IsVisible) return;
+        double? next = Stages.NextChange(IdleFor);
+        if (next is null) return;
+        _idle.Interval = TimeSpan.FromSeconds(Math.Max(0.2, next.Value));
+        _idle.Start();
+    }
+
+    private void OnIdleTick()
+    {
+        _idle.Stop();
+        // Mouse em cima conta como uso: não some debaixo do dedo.
+        if (IsMouseOver || IsMouseCaptured || View.IsMouseCaptured) { Wake(); return; }
+        switch (Stages.At(IdleFor))
+        {
+            case IdleStage.Collapsed:
+                CollapseRequested?.Invoke();
+                return;
+            case IdleStage.Faded when !_faded:
+                double target = Math.Clamp(_settings.IdleOpacity, 0.05, FullOpacity);
+                _faded = true;
+                BeginAnimation(OpacityProperty, new DoubleAnimation(target, TimeSpan.FromMilliseconds(600)) { FillBehavior = FillBehavior.HoldEnd });
+                break;
+        }
+        Schedule();
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)

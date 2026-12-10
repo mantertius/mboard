@@ -21,6 +21,8 @@ public sealed class App : Application
     private Forms.NotifyIcon? _tray;
     private Forms.ContextMenuStrip? _menu;
     private ReleaseInfo? _pendingUpdate;
+    /// <summary>Escondido por inatividade: o botão aparece mesmo com ele desligado.</summary>
+    private bool _collapsed;
     private readonly DispatcherTimer _autosave = new() { Interval = TimeSpan.FromMinutes(2) };
     private readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromHours(6) };
     private static Mutex? _single;
@@ -55,7 +57,12 @@ public sealed class App : Application
             _settings.Save();
             RebuildMenu();
         };
-        _window.IsVisibleChanged += (_, _) => { UpdateBubble(); RebuildMenu(); };
+        _window.IsVisibleChanged += (_, _) => { if (_window.IsVisible) _collapsed = false; UpdateBubble(); RebuildMenu(); };
+        _window.CollapseRequested += () =>
+        {
+            _collapsed = true;
+            _window.Hide();
+        };
 
         _bubble = new BubbleWindow(_settings);
         _bubble.Clicked += ToggleKeyboard;
@@ -98,7 +105,7 @@ public sealed class App : Application
     private void UpdateBubble()
     {
         if (_bubble is null || _window is null) return;
-        bool show = _settings.ShowBubble && !_window.IsVisible;
+        bool show = (_settings.ShowBubble || _collapsed) && !_window.IsVisible;
         if (show && !_bubble.IsVisible) _bubble.Show();
         else if (!show && _bubble.IsVisible) _bubble.Hide();
     }
@@ -167,6 +174,7 @@ public sealed class App : Application
         AddToggle(m, "Autocorreção", () => _settings.AutoCorrect, v => _settings.AutoCorrect = v);
         AddToggle(m, "Maiúscula no começo da frase", () => _settings.AutoCapitalize, v => _settings.AutoCapitalize = v);
         AddToggle(m, "Transparente quando parado", () => _settings.IdleFade, v => _settings.IdleFade = v);
+        AddToggle(m, "Recolher no botão quando parado", () => _settings.IdleCollapse, v => _settings.IdleCollapse = v);
         AddToggle(m, "Botão flutuante", () => _settings.ShowBubble, v => _settings.ShowBubble = v);
 
         m.Items.Add("Personalizar...", null, (_, _) => OpenSettings());

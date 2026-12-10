@@ -65,6 +65,8 @@ public sealed class SettingsWindow : Window
         Check("Ficar transparente quando parado", () => _s.IdleFade, v => _s.IdleFade = v);
         Slider("Depois de quanto tempo", 1, 60, 1, () => _s.IdleSeconds, v => _s.IdleSeconds = v, v => $"{v:0} s");
         Slider("Opacidade mínima", 0.05, 1, 0.05, () => _s.IdleOpacity, v => _s.IdleOpacity = v, v => $"{v * 100:0}%");
+        Check("Depois, recolher no botão flutuante", () => _s.IdleCollapse, v => _s.IdleCollapse = v);
+        Slider("Recolher depois de", 5, 300, 5, () => _s.IdleCollapseSeconds, v => _s.IdleCollapseSeconds = v, v => v < 60 ? $"{v:0} s" : $"{v / 60:0.#} min");
 
         Section("Digitação");
         Check("Digitação por deslize", () => _s.GestureTyping, v => _s.GestureTyping = v);
@@ -108,6 +110,7 @@ public sealed class SettingsWindow : Window
             _s.Theme = d.Theme; _s.KeyRadius = d.KeyRadius; _s.KeyGap = d.KeyGap; _s.FontScale = d.FontScale;
             _s.KeySize = d.KeySize; _s.KeyHeightRatio = d.KeyHeightRatio; _s.Opacity = d.Opacity;
             _s.IdleFade = d.IdleFade; _s.IdleSeconds = d.IdleSeconds; _s.IdleOpacity = d.IdleOpacity;
+            _s.IdleCollapse = d.IdleCollapse; _s.IdleCollapseSeconds = d.IdleCollapseSeconds;
             _s.KeyBorders = d.KeyBorders; _s.ShowTrail = d.ShowTrail; _s.KeyPopup = d.KeyPopup;
             Changed();
             _panel.Children.Clear();

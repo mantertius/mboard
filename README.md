@@ -38,7 +38,8 @@ chat). O teclado nunca pega o foco.
   cores próprias, bordas das teclas, rastro do deslize, prévia da tecla ao tocar,
   arredondamento, espaço entre teclas, tamanho das letras, largura e altura das teclas,
   linha de números, teclas de PC, opacidade, **transparência quando parado** (tempo e
-  opacidade mínima configuráveis), deslize, autocorreção, maiúscula automática, dois
+  opacidade mínima configuráveis) e, num segundo estágio, **recolher no botão flutuante**
+  depois de mais tempo parado (padrão 30 s; um toque no botão traz o teclado de volta), deslize, autocorreção, maiúscula automática, dois
   espaços viram ponto e tempo de segurar para acentos.
 - **Atualiza sozinho**: cada push na `master` gera uma release, e o teclado avisa na bandeja
   quando há versão nova; um clique baixa e troca o programa.

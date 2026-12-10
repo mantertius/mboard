@@ -43,6 +43,9 @@ public sealed class Settings
     public bool IdleFade { get; set; } = true;
     public double IdleSeconds { get; set; } = 6;
     public double IdleOpacity { get; set; } = 0.35;
+    /// <summary>Segundo estágio: depois deste tempo parado, o teclado recolhe no botão flutuante.</summary>
+    public bool IdleCollapse { get; set; } = true;
+    public double IdleCollapseSeconds { get; set; } = 30;
 
     // Mostrar o teclado
     public bool ShowBubble { get; set; } = true;
