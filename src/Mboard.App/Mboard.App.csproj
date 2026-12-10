@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Mboard.App</RootNamespace>
+    <AssemblyName>mboard4win</AssemblyName>
+    <ApplicationIcon>..\..\assets\mboard4win.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Permite compilar no Linux/macOS (CI); para rodar, só no Windows. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Version>0.1.0</Version>
+    <!-- O DPI vem do app.manifest porque a interface é WPF, não WinForms. -->
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Mboard.Engine\Mboard.Engine.csproj" />
+    <Resource Include="..\..\assets\mboard4win.ico" Link="mboard4win.ico" />
+  </ItemGroup>
+
+</Project>

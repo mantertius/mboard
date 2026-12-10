@@ -1,0 +1,15 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Mboard.Engine</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\data\pt-BR.tsv" LogicalName="Mboard.Engine.data.pt-BR.tsv" />
+    <EmbeddedResource Include="..\..\data\en.tsv" LogicalName="Mboard.Engine.data.en.tsv" />
+  </ItemGroup>
+
+</Project>
